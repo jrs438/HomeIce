@@ -8,7 +8,8 @@ import { DriverPicker } from "./driver-picker";
 import { RideModal } from "./ride-modal";
 import { RulesEditor } from "./rules-editor";
 import type { ExternalDriverRecord, RideRecord, RideRuleRecord } from "./types";
-import { addDays, startOfDay, startOfWeek, ymd } from "@/lib/dates";
+import { addDays, startOfDay, startOfWeek, utcToZonedParts, ymd } from "@/lib/dates";
+import { FAMILY_TIMEZONE } from "@/lib/family-constants";
 import { useLocale } from "@/lib/i18n";
 
 export function RidesClient({
@@ -31,6 +32,7 @@ export function RidesClient({
   const [generating, setGenerating] = useState(false);
   const [generateMsg, setGenerateMsg] = useState<string | null>(null);
   const [emailWarnings, setEmailWarnings] = useState<string[]>([]);
+  const [showPastDays, setShowPastDays] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -95,8 +97,14 @@ export function RidesClient({
     }
   }
 
-  const days = Array.from({ length: 7 }, (_, i) => addDays(anchor, i));
-  const unassignedCount = ridesList.filter((r) => r.driverType === "unassigned").length;
+  // Family timezone (not the device's or server's) so the server render and
+  // the phone agree on what "today" is, even late in the evening.
+  const today = utcToZonedParts(new Date(), FAMILY_TIMEZONE).date;
+  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(anchor, i));
+  const pastDayCount = weekDays.filter((d) => ymd(d) < today).length;
+  const days = showPastDays || pastDayCount === 7 ? weekDays : weekDays.filter((d) => ymd(d) >= today);
+  const visibleDates = new Set(days.map(ymd));
+  const unassignedCount = ridesList.filter((r) => r.driverType === "unassigned" && visibleDates.has(r.date)).length;
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 px-4 py-5">
@@ -164,6 +172,16 @@ export function RidesClient({
         <p className="text-center text-xs" style={{ color: "var(--text-muted)" }}>
           {t("loading")}
         </p>
+      )}
+
+      {pastDayCount > 0 && pastDayCount < 7 && (
+        <button
+          onClick={() => setShowPastDays((v) => !v)}
+          className="self-start text-xs font-semibold underline"
+          style={{ color: "var(--text-muted)" }}
+        >
+          {showPastDays ? t("hideEarlierDays") : t("showEarlierDays")}
+        </button>
       )}
 
       <div className="flex flex-col gap-4">
