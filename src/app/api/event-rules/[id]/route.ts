@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { eventRules, events, rides, rideRules } from "@/db/schema";
-import { eq, and, gte, inArray } from "drizzle-orm";
+import { eq, and, gte, inArray, isNull } from "drizzle-orm";
 import { notifyRideCancelled, notifyRideDetailsChanged } from "@/lib/ride-notify";
 import {
   startOfWeek,
@@ -61,6 +61,15 @@ async function syncFutureRideLegTimes(
   }
 }
 
+function isScheduledOn(rule: typeof eventRules.$inferSelect, date: string): boolean {
+  return (
+    rule.active &&
+    dayOfWeekOfDateString(date) === rule.dayOfWeek &&
+    isOnRecurrenceCycle(new Date(`${date}T00:00:00`), rule.intervalWeeks, rule.anchorDate) &&
+    (!rule.endDate || date <= rule.endDate)
+  );
+}
+
 // Occurrences are materialized weeks ahead, and the generator skips any day
 // that already has one -- so without this, editing a series (renaming it,
 // moving its time or weekday, pausing it) left every already-generated
@@ -71,13 +80,7 @@ async function syncFutureInstances(rule: typeof eventRules.$inferSelect) {
   });
   for (const instance of instances) {
     const date = utcToZonedParts(instance.start, FAMILY_TIMEZONE).date;
-    const stillScheduled =
-      rule.active &&
-      dayOfWeekOfDateString(date) === rule.dayOfWeek &&
-      isOnRecurrenceCycle(new Date(`${date}T00:00:00`), rule.intervalWeeks, rule.anchorDate) &&
-      (!rule.endDate || date <= rule.endDate);
-
-    if (!stillScheduled) {
+    if (!isScheduledOn(rule, date)) {
       const linkedRides = await db.query.rides.findMany({ where: eq(rides.eventId, instance.id) });
       for (const r of linkedRides) await notifyRideCancelled(r);
       await db.delete(rides).where(eq(rides.eventId, instance.id));
@@ -97,6 +100,46 @@ async function syncFutureInstances(rule: typeof eventRules.$inferSelect) {
         updatedAt: new Date(),
       })
       .where(eq(events.id, instance.id));
+  }
+}
+
+// A series' rides carry no link back to it -- they're only recognizable by
+// route and weekday -- so moving a series to another day (or pausing or
+// ending it) left its already-generated rides stranded on the old day.
+// Keeps the linked ride rules on the series' schedule, then removes future
+// rides on those routes that fall off it, unless another active rule still
+// legitimately produces that route on that day.
+async function removeOffScheduleRides(rule: typeof eventRules.$inferSelect) {
+  await db
+    .update(rideRules)
+    .set({ dayOfWeek: rule.dayOfWeek, intervalWeeks: rule.intervalWeeks, anchorDate: rule.anchorDate })
+    .where(eq(rideRules.eventRuleId, rule.id));
+  const linked = await db.query.rideRules.findMany({ where: eq(rideRules.eventRuleId, rule.id) });
+  if (!linked.length) return;
+
+  const today = utcToZonedParts(new Date(), FAMILY_TIMEZONE).date;
+  const otherActiveRules = await db.query.rideRules.findMany({ where: eq(rideRules.active, true) });
+
+  for (const rr of linked) {
+    const candidates = await db.query.rides.findMany({
+      where: and(eq(rides.kind, rr.kind), eq(rides.from, rr.from), eq(rides.to, rr.to), gte(rides.date, today), isNull(rides.eventId)),
+    });
+    const stale = candidates.filter(
+      (r) =>
+        !isScheduledOn(rule, r.date) &&
+        !otherActiveRules.some(
+          (o) =>
+            o.id !== rr.id &&
+            o.kind === r.kind &&
+            o.from === r.from &&
+            o.to === r.to &&
+            o.time === r.time &&
+            o.dayOfWeek === dayOfWeekOfDateString(r.date) &&
+            isOnRecurrenceCycle(new Date(`${r.date}T00:00:00`), o.intervalWeeks, o.anchorDate)
+        )
+    );
+    for (const r of stale) await notifyRideCancelled(r);
+    if (stale.length) await db.delete(rides).where(inArray(rides.id, stale.map((r) => r.id)));
   }
 }
 
@@ -209,6 +252,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       }
     }
   }
+
+  await removeOffScheduleRides(updated);
 
   // Backfill on either kind of change: a newly-added ride need should apply
   // to weeks already materialized, not just future ones — and setting or
