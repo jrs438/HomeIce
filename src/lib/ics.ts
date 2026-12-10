@@ -12,6 +12,12 @@ export type ParsedIcsEvent = {
   cancelled: boolean;
 };
 
+// Calendar sites hand out webcal:// links (the "subscribe" scheme), but it's
+// just HTTPS underneath -- and fetch() rejects it outright as an unknown scheme.
+export function normalizeFeedUrl(url: string): string {
+  return url.trim().replace(/^webcals?:\/\//i, "https://");
+}
+
 function unfold(text: string): string[] {
   const rawLines = text.split(/\r\n|\n|\r/);
   const lines: string[] = [];

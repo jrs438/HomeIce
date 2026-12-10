@@ -1,7 +1,7 @@
 import { db } from "@/db";
 import { events, icsFeeds, rides } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
-import { parseIcs, type ParsedIcsEvent } from "@/lib/ics";
+import { normalizeFeedUrl, parseIcs, type ParsedIcsEvent } from "@/lib/ics";
 import { sendPushToMember } from "@/lib/push";
 import { notifyRideCancelled } from "@/lib/ride-notify";
 import { utcToZonedParts } from "@/lib/dates";
@@ -130,7 +130,7 @@ export async function pollIcsFeeds(): Promise<IcsPollResult> {
 
   for (const feed of feeds) {
     try {
-      const res = await fetch(feed.url);
+      const res = await fetch(normalizeFeedUrl(feed.url));
       if (!res.ok) {
         errors.push(`${feed.label}: HTTP ${res.status}`);
         continue;

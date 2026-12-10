@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { icsFeeds, events } from "@/db/schema";
 import { eq, and, ilike } from "drizzle-orm";
-import { parseIcs } from "@/lib/ics";
+import { normalizeFeedUrl, parseIcs } from "@/lib/ics";
 
 /**
  * Read-only diagnostic: fetches a configured ICS feed live right now and
@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
   const feed = await db.query.icsFeeds.findFirst({ where: ilike(icsFeeds.label, `%${label}%`) });
   if (!feed) return NextResponse.json({ error: "No feed matching that label" }, { status: 404 });
 
-  const res = await fetch(feed.url);
+  const res = await fetch(normalizeFeedUrl(feed.url));
   if (!res.ok) return NextResponse.json({ error: `Feed fetch failed: HTTP ${res.status}` }, { status: 502 });
   const text = await res.text();
   const parsed = parseIcs(text);

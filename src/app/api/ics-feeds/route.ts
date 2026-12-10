@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { icsFeeds } from "@/db/schema";
+import { normalizeFeedUrl } from "@/lib/ics";
 
 export async function GET() {
   const all = await db.query.icsFeeds.findMany({ orderBy: (f, { asc }) => asc(f.label) });
@@ -15,7 +16,7 @@ export async function POST(req: NextRequest) {
   const [created] = await db
     .insert(icsFeeds)
     .values({
-      url: body.url,
+      url: normalizeFeedUrl(body.url),
       label: body.label,
       kidIds: body.kidIds ?? [],
       kind: body.kind ?? "events",

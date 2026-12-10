@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { parseIcs } from "@/lib/ics";
+import { normalizeFeedUrl, parseIcs } from "@/lib/ics";
 import { matchesKeyword, textOf } from "@/lib/ics-poll";
 
 // Lets the Settings UI show live "here's what this phrase would catch"
@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(normalizeFeedUrl(url));
     if (!res.ok) {
       return NextResponse.json({ error: `Couldn't fetch that feed (HTTP ${res.status})` }, { status: 400 });
     }

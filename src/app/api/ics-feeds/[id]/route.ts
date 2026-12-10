@@ -2,12 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { icsFeeds } from "@/db/schema";
 import { eq } from "drizzle-orm";
+import { normalizeFeedUrl } from "@/lib/ics";
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const body = await req.json();
   const patch: Partial<typeof icsFeeds.$inferInsert> = {};
-  if (body.url !== undefined) patch.url = body.url;
+  if (body.url !== undefined) patch.url = normalizeFeedUrl(body.url);
   if (body.label !== undefined) patch.label = body.label;
   if (body.kidIds !== undefined) patch.kidIds = body.kidIds;
   if (body.kind !== undefined) patch.kind = body.kind;
