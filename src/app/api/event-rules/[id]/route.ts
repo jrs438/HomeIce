@@ -3,7 +3,15 @@ import { db } from "@/db";
 import { eventRules, events, rides, rideRules } from "@/db/schema";
 import { eq, and, gte, inArray } from "drizzle-orm";
 import { notifyRideCancelled, notifyRideDetailsChanged } from "@/lib/ride-notify";
-import { startOfWeek, addDays, utcToZonedParts, weeksToGenerate, dayOfWeekOfDateString } from "@/lib/dates";
+import {
+  startOfWeek,
+  addDays,
+  utcToZonedParts,
+  weeksToGenerate,
+  dayOfWeekOfDateString,
+  isOnRecurrenceCycle,
+  parseWallClockOrUtc,
+} from "@/lib/dates";
 import { FAMILY_TIMEZONE } from "@/lib/family-constants";
 import { generateEventsForWeek } from "@/lib/generate-events";
 import { generateRidesForWeek } from "@/lib/generate-rides";
@@ -53,6 +61,45 @@ async function syncFutureRideLegTimes(
   }
 }
 
+// Occurrences are materialized weeks ahead, and the generator skips any day
+// that already has one -- so without this, editing a series (renaming it,
+// moving its time or weekday, pausing it) left every already-generated
+// occurrence frozen with the old details.
+async function syncFutureInstances(rule: typeof eventRules.$inferSelect) {
+  const instances = await db.query.events.findMany({
+    where: and(eq(events.source, "recurring"), eq(events.sourceRef, rule.id), gte(events.start, new Date())),
+  });
+  for (const instance of instances) {
+    const date = utcToZonedParts(instance.start, FAMILY_TIMEZONE).date;
+    const stillScheduled =
+      rule.active &&
+      dayOfWeekOfDateString(date) === rule.dayOfWeek &&
+      isOnRecurrenceCycle(new Date(`${date}T00:00:00`), rule.intervalWeeks, rule.anchorDate) &&
+      (!rule.endDate || date <= rule.endDate);
+
+    if (!stillScheduled) {
+      const linkedRides = await db.query.rides.findMany({ where: eq(rides.eventId, instance.id) });
+      for (const r of linkedRides) await notifyRideCancelled(r);
+      await db.delete(rides).where(eq(rides.eventId, instance.id));
+      await db.delete(events).where(eq(events.id, instance.id));
+      continue;
+    }
+
+    await db
+      .update(events)
+      .set({
+        title: rule.title,
+        start: parseWallClockOrUtc(`${date}T${rule.startTime}`, FAMILY_TIMEZONE),
+        end: rule.endTime ? parseWallClockOrUtc(`${date}T${rule.endTime}`, FAMILY_TIMEZONE) : null,
+        location: rule.location,
+        kidIds: rule.kidIds,
+        notes: rule.notes,
+        updatedAt: new Date(),
+      })
+      .where(eq(events.id, instance.id));
+  }
+}
+
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const body = await req.json();
@@ -78,6 +125,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     ? (await db.update(eventRules).set(patch).where(eq(eventRules.id, id)).returning())[0]
     : await db.query.eventRules.findFirst({ where: eq(eventRules.id, id) });
   if (!updated) return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+  await syncFutureInstances(updated);
 
   // Ride needs can now be added, changed, or removed after the fact — not
   // just set at creation — so a recurring event that came in without one
@@ -166,7 +215,15 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   // extending an end date should front-load the rest of the series right
   // away rather than waiting on the rolling weekly cron to eventually get
   // there.
-  if (body.needsDropoff !== undefined || body.needsPickup !== undefined || body.endDate !== undefined) {
+  if (
+    body.needsDropoff !== undefined ||
+    body.needsPickup !== undefined ||
+    body.endDate !== undefined ||
+    body.dayOfWeek !== undefined ||
+    body.intervalWeeks !== undefined ||
+    body.anchorDate !== undefined ||
+    body.active !== undefined
+  ) {
     const weekStart = startOfWeek(new Date());
     const weeks = weeksToGenerate(weekStart, updated.endDate, WEEKS_AHEAD);
     for (let w = 0; w < weeks; w++) {
